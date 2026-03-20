@@ -24,9 +24,11 @@ The workflow follows a structured RAG pipeline:
 4. Multilingual embeddings are generated for each chunk.
 5. These embeddings are stored in a local ChromaDB vector database.
 6. The user enters a Sanskrit query in the terminal.
-7. Relevant text chunks are retrieved using semantic similarity search.
-8. Gemini generates the final answer using ONLY the retrieved context.
-9. If the answer is not present in the retrieved content, the system returns:  
+7. Relevant text chunks are retrieved using hybrid retrieval (dense + BM25).
+8. Top chunks are reranked semantically for better precision.
+9. Gemini generates the final answer using ONLY the reranked context.
+10. The answer includes source citations and abstains when confidence is low.
+11. If the answer is not present in the retrieved content, the system returns:  
    **"I don’t know"**
 
 This ensures correctness, transparency, and reduced hallucination.
@@ -38,6 +40,10 @@ This ensures correctness, transparency, and reduced hallucination.
 - Fully CPU-based execution
 - Local persistent vector database using ChromaDB
 - Multilingual embedding model supporting Sanskrit
+- Hybrid retrieval (dense + BM25 lexical)
+- Semantic reranking before answer generation
+- Source-cited answers (document/page references)
+- Confidence-gated abstain ("I don't know")
 - Controlled and grounded answer generation
 - Clear modular architecture
 - Safe fallback when answer is not found
@@ -72,3 +78,29 @@ Environment Management:
 CPU Enforcement:
 ```python
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
+```
+
+---
+
+## Run (RAG v2)
+
+1. Install dependencies:
+```bash
+pip install -r requirements.txt
+```
+
+2. Build / rebuild vector DB:
+```bash
+python code/fill_db.py
+```
+
+3. Ask question:
+```bash
+python code/ask.py
+```
+
+`ask.py` now performs:
+- Hybrid retrieval over Chroma dense results + BM25 lexical ranking
+- Semantic reranking with sentence-transformers on CPU
+- Answer generation with strict grounding
+- Source preview with score, source file, and page number
