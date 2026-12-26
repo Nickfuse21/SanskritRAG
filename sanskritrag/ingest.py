@@ -7,6 +7,7 @@ checked; broken or empty pages are read with Tesseract OCR instead.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import logging
 import re
@@ -22,6 +23,10 @@ from sanskritrag.text import devanagari_share, is_garbled, normalize, sentences
 
 log = logging.getLogger("sanskritrag.ingest")
 SUPPORTED = {".pdf", ".txt", ".md"}
+
+
+class UnreadableDocument(ValueError):
+    """The file itself cannot be used. The message is written for the person who added it."""
 
 
 @dataclass
@@ -95,6 +100,10 @@ def clean_ocr(text: str) -> str:
     return "\n".join(out)
 
 
+def thumbnail_name(source: str, page: int) -> str:
+    return f"{Path(source).stem}-{page}.jpg"
+
+
 def render_thumbnail(pdf: Path, page: int, dest: Path, width: int = 900) -> bool:
     if not shutil.which("pdftoppm"):
         return False
@@ -127,17 +136,40 @@ def render_thumbnail(pdf: Path, page: int, dest: Path, width: int = 900) -> bool
     return dest.exists()
 
 
+def _read_text(path: Path) -> str:
+    data = path.read_bytes()
+    # Windows editors save "Unicode" text as UTF-16 with a byte order mark.
+    encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    try:
+        return data.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise UnreadableDocument("The text is not Unicode. Save the file as UTF-8 and add it again.") from exc
+
+
+def _text_layers(path: Path) -> list[str]:
+    """The text layer of every page. pypdf raises many exception types
+    on damaged files, so anything it throws means that the file cannot be read."""
+    try:
+        reader = PdfReader(str(path))
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise UnreadableDocument("The PDF is locked with a password.")
+        return [page.extract_text() or "" for page in reader.pages]
+    except UnreadableDocument:
+        raise
+    except Exception as exc:
+        raise UnreadableDocument("The PDF is damaged or incomplete.") from exc
+
+
 def read_pages(path: Path, ocr: str = "auto", langs: str = "san+hin+eng") -> list[Page]:
     if path.suffix.lower() in {".txt", ".md"}:
-        return [Page(path.name, 1, normalize(path.read_text(encoding="utf-8")), "plain")]
+        return [Page(path.name, 1, normalize(_read_text(path)), "plain")]
 
-    reader = PdfReader(str(path))
+    layers = _text_layers(path)
     can_ocr = ocr != "never" and ocr_available()
     if ocr == "always" and not can_ocr:
         raise RuntimeError("SRAG_OCR=always but tesseract/pdftoppm are not installed.")
     pages: list[Page] = []
-    for number, pdf_page in enumerate(reader.pages, start=1):
-        raw = pdf_page.extract_text() or ""
+    for number, raw in enumerate(layers, start=1):
         method = "text"
         needs_ocr = ocr == "always" or (
             ocr == "auto" and (len(raw.strip()) < 20 or (devanagari_share(raw) > 0.2 and is_garbled(raw)))
@@ -180,6 +212,13 @@ def chunk_pages(pages: list[Page], max_chars: int = 700, overlap: int = 1) -> li
         chunk = _make_chunk(page, idx, buf)
         if chunk:
             chunks.append(chunk)
+    return chunks
+
+
+def readable_chunks(pages: list[Page]) -> list[Chunk]:
+    chunks = chunk_pages(pages)
+    if not chunks:
+        raise UnreadableDocument("No readable text was found in the file.")
     return chunks
 
 

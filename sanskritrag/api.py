@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from sanskritrag import __version__
 from sanskritrag.config import ROOT
+from sanskritrag.ingest import SUPPORTED, UnreadableDocument
 from sanskritrag.service import Engine
 
 MAX_UPLOAD = 25 * 1024 * 1024
@@ -29,6 +30,12 @@ def require_key(x_api_key: str | None = Header(default=None)) -> None:
     expected = get_engine().settings.api_key
     if expected and not hmac.compare_digest(x_api_key or "", expected):
         raise HTTPException(status_code=401, detail="Missing or invalid X-API-Key.")
+
+
+def safe_name(filename: str) -> str:
+    """A plain file name that keeps Devanagari, whose vowel signs Python does not count as letters."""
+    path = Path(re.sub(r"[^\w\u0900-\u097F.\-]+", "_", Path(filename).name))
+    return path.stem[:60] + path.suffix
 
 
 class AskRequest(BaseModel):
@@ -47,12 +54,17 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SanskritRAG", version=__version__, lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"])
 
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok", "version": __version__, **get_engine().stats()}
+    return {
+        "status": "ok",
+        "version": __version__,
+        **get_engine().stats(),
+        "key_required": bool(get_engine().settings.api_key),
+    }
 
 
 @app.post("/api/ask")
@@ -78,13 +90,21 @@ def samples() -> list[dict]:
 
 @app.post("/api/documents", dependencies=[Depends(require_key)])
 async def upload(file: UploadFile = File(...)) -> dict:
-    name = re.sub(r"[^\w.\-]+", "_", Path(file.filename or "upload").name)
-    if Path(name).suffix.lower() not in {".pdf", ".txt", ".md"}:
+    name = safe_name(file.filename or "upload")
+    if Path(name).suffix.lower() not in SUPPORTED:
         raise HTTPException(status_code=415, detail="Upload a PDF, .txt or .md file.")
     data = await file.read(MAX_UPLOAD + 1)
     if len(data) > MAX_UPLOAD:
         raise HTTPException(status_code=413, detail="File is larger than 25 MB.")
-    engine = get_engine()
-    engine.settings.data_dir.mkdir(parents=True, exist_ok=True)
-    (engine.settings.data_dir / name).write_bytes(data)
-    return await run_in_threadpool(engine.rebuild)
+    try:
+        return await run_in_threadpool(get_engine().add_document, name, data)
+    except UnreadableDocument as exc:
+        raise HTTPException(status_code=422, detail=f"{name} was not added. {exc}") from exc
+
+
+@app.delete("/api/documents/{name}", dependencies=[Depends(require_key)])
+def remove(name: str) -> dict:
+    try:
+        return get_engine().remove_document(name)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="No such document.") from exc

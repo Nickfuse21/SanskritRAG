@@ -24,9 +24,12 @@ function renderStatus(h) {
   $("#status").innerHTML =
     `${h.documents.length} document${h.documents.length === 1 ? "" : "s"} · ${pages} pages (${ocr} by OCR) · ${h.chunks} passages<br>` +
     `search: lexical${h.dense ? " + multilingual vectors" : ""} · answers: ${h.writer}`;
-  $("#docs").innerHTML = h.documents
-    .map((d) => `<li>${esc(d.name)}<span>${d.pages} pages · ${d.ocr_pages} OCR · ${d.chunks} passages</span></li>`)
-    .join("") || "<li>No documents yet.</li>";
+  const row = (name, info, cls = "") =>
+    `<li class="${cls}"><b>${esc(name)}</b><span>${info}</span><button type="button" class="remove" data-name="${esc(name)}">Remove</button></li>`;
+  $("#docs").innerHTML =
+    h.documents.map((d) => row(d.name, `${d.pages} pages · ${d.ocr_pages} OCR · ${d.chunks} passages`)).join("") +
+      h.skipped.map((d) => row(d.name, `Not searchable. ${esc(d.reason)}`, "skipped")).join("") || "<li>No documents yet.</li>";
+  if ("key_required" in h) $("#key").hidden = !h.key_required;
 }
 
 function withCitations(text) {
@@ -115,13 +118,44 @@ $("#file").addEventListener("change", async (e) => {
   if (!file) return;
   const form = new FormData();
   form.append("file", file);
-  $("#status").textContent = `Indexing ${file.name}…`;
-  try {
-    renderStatus(await api("/api/documents", { method: "POST", body: form }));
-  } catch (err) {
-    $("#status").textContent = err.message;
-  }
+  await changeLibrary(`Reading ${file.name}…`, `${file.name} added.`, "/api/documents", { method: "POST", body: form });
   e.target.value = "";
+});
+
+function note(text, failed = false) {
+  $("#note").textContent = text;
+  $("#note").classList.toggle("failed", failed);
+}
+
+async function changeLibrary(doing, done, path, opts) {
+  note(doing);
+  try {
+    renderStatus(await api(path, { ...opts, headers: $("#key").value ? { "X-API-Key": $("#key").value } : {} }));
+    note(done);
+  } catch (err) {
+    note(err.message, true);
+  }
+}
+
+// The first click arms the button, the second one removes the document.
+$("#docs").addEventListener("click", async (e) => {
+  const b = e.target.closest(".remove");
+  if (!b) return;
+  if (!b.classList.contains("armed")) {
+    b.classList.add("armed");
+    b.textContent = "Remove for good?";
+    return;
+  }
+  b.disabled = true;
+  const name = b.dataset.name;
+  await changeLibrary(`Removing ${name}…`, `${name} removed.`, `/api/documents/${encodeURIComponent(name)}`, { method: "DELETE" });
+  b.disabled = false;
+});
+
+$("#docs").addEventListener("focusout", (e) => {
+  if (!e.target.classList.contains("armed")) return;
+  e.target.classList.remove("armed");
+  e.target.textContent = "Remove";
 });
 
 (async () => {
