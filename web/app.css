@@ -219,7 +219,27 @@ h2 {
   font-size: 15px;
 }
 
-.library li span { font: 12px var(--mono); color: var(--muted); }
+.library li { align-items: center; gap: 14px; }
+.library li b { font: 500 16px var(--deva); overflow-wrap: anywhere; }
+.library li span { font: 12px var(--mono); color: var(--muted); margin-left: auto; text-align: right; }
+.library li.skipped span { color: var(--accent); }
+
+.remove {
+  border: 0;
+  background: none;
+  padding: 4px 0;
+  font: 13px var(--serif);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.remove:hover { color: var(--accent); }
+.remove.armed { color: var(--accent); font-weight: 600; }
+
+.key { font: 13px var(--mono); padding: 7px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--card); }
+.note { flex-basis: 100%; margin: 0; font-size: 15px; color: var(--ok); }
+.note.failed { color: var(--accent); }
 
 .upload { display: flex; align-items: center; gap: 14px; margin-top: 14px; flex-wrap: wrap; }
 .file input { display: none; }

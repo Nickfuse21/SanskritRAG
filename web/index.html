@@ -56,7 +56,9 @@
             <input type="file" id="file" accept=".pdf,.txt,.md" />
             <span>Add a PDF or text file</span>
           </label>
+          <input type="password" id="key" class="key" placeholder="API key" aria-label="API key" autocomplete="off" hidden />
           <span class="hint">Pages with a broken Devanagari text layer are read with OCR.</span>
+          <p class="note" id="note" role="status"></p>
         </form>
       </section>
     </main>

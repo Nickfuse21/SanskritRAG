@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import io
 import json
 import shutil
 
 import httpx
+import numpy as np
 import pytest
+from pypdf import PdfReader, PdfWriter
 
 from sanskritrag.evaluate import run
 from sanskritrag.generate import ABSTAIN_SA, Writer, validate
@@ -29,6 +32,60 @@ def test_index_is_incremental(settings):
     assert second.manifest["docs"]["gita.txt"]["indexed_at"] == stamp
     assert "new.txt" in second.manifest["docs"]
     assert len(Index.load(settings.index_dir).chunks) == len(second.chunks)
+
+
+def test_bad_file_in_the_folder_does_not_stop_the_rest(settings):
+    (settings.data_dir / "bad.pdf").write_bytes(b"%PDF-1.4 cut")
+    engine = Engine(settings)
+    stats = engine.rebuild()
+    assert {d["name"] for d in stats["documents"]} == {"gita.txt", "panchatantra.txt"}
+    assert stats["skipped"] == [{"name": "bad.pdf", "reason": "The PDF is damaged or incomplete."}]
+    assert engine.remove_document("bad.pdf")["skipped"] == []
+
+
+def test_pdf_with_only_an_owner_password_is_read(tmp_path, repo_settings):
+    """Publishers restrict printing this way; anyone can open the file."""
+    pdf = tmp_path / "restricted.pdf"
+    writer = PdfWriter()
+    writer.add_page(PdfReader(str(repo_settings.data_dir / "sanskrit.pdf")).pages[0])
+    writer.encrypt(user_password="", owner_password="owner", algorithm="AES-256")
+    writer.write(pdf)
+    assert "शंखनाद" in read_pages(pdf, ocr="never")[0].text
+
+
+def test_utf16_text_files_are_read(settings):
+    (settings.data_dir / "notepad.txt").write_bytes("रामः वनं गच्छति ।".encode("utf-16"))
+    index = Index.build(settings)
+    assert [c.text for c in index.chunks if c.source == "notepad.txt"] == ["रामः वनं गच्छति ।"]
+
+
+def test_vectors_stay_aligned_when_documents_come_and_go(settings):
+    class FakeEmbedder:
+        model_name = "fake"
+
+        def embed(self, texts):
+            return np.array([[len(t), 1.0] for t in texts], dtype=np.float32).reshape(-1, 2)
+
+    (settings.data_dir / "blank.txt").write_text(" ", encoding="utf-8")
+    full = Index.build(settings, FakeEmbedder())
+    assert full.manifest["skipped"].keys() == {"blank.txt"}
+    (settings.data_dir / "gita.txt").unlink()
+    index = Index.build(settings, FakeEmbedder())
+    assert [v[0] for v in index.embeddings] == [len(c.text) for c in index.chunks]
+
+
+@pytest.mark.skipif(not ocr_available(), reason="tesseract/pdftoppm not installed")
+def test_removing_a_pdf_removes_its_page_images(settings, repo_settings):
+    engine = Engine(settings)
+    writer = PdfWriter()
+    writer.add_page(PdfReader(str(repo_settings.data_dir / "sanskrit.pdf")).pages[0])
+    out = io.BytesIO()
+    writer.write(out)
+    engine.add_document("page.pdf", out.getvalue())
+    image = settings.index_dir / "pages" / "page-1.jpg"
+    assert image.exists()
+    engine.remove_document("page.pdf")
+    assert not image.exists()
 
 
 def test_answers_cite_and_refuse(settings):
@@ -99,8 +156,6 @@ def test_retrieval_quality_on_the_bundled_text(repo_settings):
 def test_broken_pdf_pages_are_read_with_ocr(tmp_path, repo_settings):
     pdf = tmp_path / "s.pdf"
     shutil.copy(repo_settings.data_dir / "sanskrit.pdf", pdf)
-    from pypdf import PdfReader, PdfWriter
-
     writer = PdfWriter()
     writer.add_page(PdfReader(str(pdf)).pages[0])
     with pdf.open("wb") as fh:

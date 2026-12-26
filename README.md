@@ -51,7 +51,7 @@ pip install -r requirements.txt
 python -m sanskritrag serve          # http://127.0.0.1:8000
 ```
 
-The index for the bundled book is committed, so the app answers straight away. To add texts, drop PDFs or `.txt` files into `data/` and run `python -m sanskritrag index`, or upload them in the app. Unchanged files are not read again.
+The index for the bundled book is committed, so the app answers straight away. To add texts, drop PDFs or `.txt` files into `data/` and run `python -m sanskritrag index`, or upload them in the app. Unchanged files are not read again. A file that cannot be read (damaged, password-protected, not Unicode, or without any text) never stops the others: an upload is refused with the reason, and a file in the folder is listed as not searchable. Documents can be removed in the app, which deletes the file and everything indexed from it.
 
 Or in Docker, with OCR included:
 
@@ -85,7 +85,8 @@ Keep keys in `.env`. It is in `.gitignore`.
 |---|---|---|
 | POST | `/api/ask` | `{"question": "...", "k": 5}` returns the answer, citations, passages (Devanagari and IAST), page images and per-signal ranks |
 | GET | `/api/search?q=` | Passages only |
-| POST | `/api/documents` | Upload a PDF or text file and re-index (needs `X-API-Key` when `SRAG_API_KEY` is set) |
+| POST | `/api/documents` | Upload a PDF or text file and re-index (needs `X-API-Key` when `SRAG_API_KEY` is set). 422 with the reason if the file cannot be read |
+| DELETE | `/api/documents/{name}` | Delete a document and its passages (same key) |
 | GET | `/api/health` | Documents, pages read by OCR, retrieval mode, writer |
 
 ## Configuration
@@ -112,7 +113,7 @@ sanskritrag/
   api.py        FastAPI app, serves web/
   evaluate.py   the retrieval benchmark (questions in eval/questions.jsonl)
 web/            the reading-room interface (no build step)
-tests/          17 tests, including OCR on a real broken page
+tests/          31 tests, including OCR on a real broken page
 ```
 
 The original project report and demo video are in `report/` and `RAG model demo video/`.

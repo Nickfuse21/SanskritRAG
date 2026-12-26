@@ -9,7 +9,17 @@ import numpy as np
 
 from sanskritrag import __version__
 from sanskritrag.config import Settings
-from sanskritrag.ingest import Chunk, chunk_pages, discover, file_hash, read_pages, render_thumbnail
+from sanskritrag.ingest import (
+    Chunk,
+    Page,
+    UnreadableDocument,
+    discover,
+    file_hash,
+    read_pages,
+    readable_chunks,
+    render_thumbnail,
+    thumbnail_name,
+)
 from sanskritrag.text import char_ngrams, words
 
 log = logging.getLogger("sanskritrag.index")
@@ -121,14 +131,25 @@ class Index:
     # -- building ----------------------------------------------------------------
 
     @classmethod
-    def build(cls, settings: Settings, embedder: Embedder | None = None, force: bool = False) -> Index:
-        """Index every supported file in the data folder. Unchanged files are reused."""
+    def build(
+        cls,
+        settings: Settings,
+        embedder: Embedder | None = None,
+        force: bool = False,
+        already_read: dict[str, list[Page]] | None = None,
+    ) -> Index:
+        """Index every supported file in the data folder. Unchanged files are reused.
+
+        A file that cannot be read is listed under "skipped" in the manifest and the
+        rest are indexed as usual. ``already_read`` holds pages by file name for files
+        the caller has just read, so that OCR does not run twice."""
         old = cls.load(settings.index_dir)
         old_docs = old.manifest.get("docs", {})
         same_model = old.manifest.get("embed_model") == (embedder.model_name if embedder else None)
         chunks: list[Chunk] = []
         vectors: list[np.ndarray] = []
         docs: dict[str, dict] = {}
+        skipped: dict[str, str] = {}
         pages_dir = cls.paths(settings.index_dir)["pages"]
 
         for path in discover(settings.data_dir):
@@ -139,8 +160,15 @@ class Index:
                 docs[path.name] = old_docs[path.name]
                 log.info("%s unchanged, %d chunks reused", path.name, len(doc_chunks))
             else:
-                pages = read_pages(path, settings.ocr, settings.ocr_langs)
-                doc_chunks = chunk_pages(pages)
+                try:
+                    pages = (already_read or {}).get(path.name)
+                    if pages is None:
+                        pages = read_pages(path, settings.ocr, settings.ocr_langs)
+                    doc_chunks = readable_chunks(pages)
+                except UnreadableDocument as exc:
+                    skipped[path.name] = str(exc)
+                    log.warning("%s skipped: %s", path.name, exc)
+                    continue
                 docs[path.name] = {
                     "sha256": digest,
                     "pages": len(pages),
@@ -150,7 +178,7 @@ class Index:
                 }
                 if path.suffix.lower() == ".pdf":
                     for page in {c.page for c in doc_chunks}:
-                        render_thumbnail(path, page, pages_dir / f"{path.stem}-{page}.jpg")
+                        render_thumbnail(path, page, pages_dir / thumbnail_name(path.name, page))
                 log.info(
                     "%s: %d pages (%d by OCR), %d chunks",
                     path.name,
@@ -172,7 +200,11 @@ class Index:
             "embed_model": embedder.model_name if embedder else None,
             "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "docs": docs,
+            "skipped": skipped,
         }
         index = cls(chunks, embeddings, manifest)
         index.save(settings.index_dir)
+        in_use = {(c.source, c.page) for c in chunks}
+        for source, page in {(c.source, c.page) for c in old.chunks} - in_use:
+            (pages_dir / thumbnail_name(source, page)).unlink(missing_ok=True)
         return index

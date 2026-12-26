@@ -1,7 +1,7 @@
 fastapi>=0.115
 uvicorn[standard]>=0.30
 python-multipart>=0.0.9
-pypdf>=4.2
+pypdf[crypto]>=4.2
 numpy>=1.26
 fastembed>=0.4
 indic-transliteration>=2.3
